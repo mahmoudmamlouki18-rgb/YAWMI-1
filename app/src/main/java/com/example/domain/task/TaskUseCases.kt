@@ -168,6 +168,17 @@ class TaskUseCases(
       taskRepository.getById(taskId)
         ?: return TaskDomainResult.Failure(listOf(TaskValidationError.TaskNotFound(taskId)))
 
+    if (!TaskReminderRules.isTaskActive(existing.status)) {
+      return TaskDomainResult.Failure(
+        listOf(
+          TaskValidationError.InvalidStatusTransition(
+            from = existing.status,
+            to = existing.status,
+          )
+        )
+      )
+    }
+
     val now = localClock.currentEpochMs()
     val existingRecurrence = taskRepository.getTaskRecurrence(taskId)
     val built =
@@ -188,8 +199,27 @@ class TaskUseCases(
     return TaskDomainResult.Success(entity)
   }
 
-  suspend fun removeTaskRecurrence(taskId: String): Boolean =
-    taskRepository.deleteTaskRecurrence(taskId) > 0
+  suspend fun getTaskRecurrence(taskId: String): TaskRecurrenceEntity? =
+    taskRepository.getTaskRecurrence(taskId)
+
+  suspend fun removeTaskRecurrence(taskId: String): TaskDomainResult<Boolean> {
+    val existing =
+      taskRepository.getById(taskId)
+        ?: return TaskDomainResult.Failure(listOf(TaskValidationError.TaskNotFound(taskId)))
+
+    if (!TaskReminderRules.isTaskActive(existing.status)) {
+      return TaskDomainResult.Failure(
+        listOf(
+          TaskValidationError.InvalidStatusTransition(
+            from = existing.status,
+            to = existing.status,
+          )
+        )
+      )
+    }
+
+    return TaskDomainResult.Success(taskRepository.deleteTaskRecurrence(taskId) > 0)
+  }
 
   suspend fun deleteTask(taskId: String): Boolean = taskRepository.deleteById(taskId) > 0
 }

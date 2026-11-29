@@ -16,6 +16,8 @@ interface ReminderSyncRepository {
 
   suspend fun getTaskReminders(taskId: String): List<TaskReminderEntity>
 
+  suspend fun getTaskReminderById(reminderId: String): TaskReminderEntity?
+
   fun observeHabitReminders(habitId: String): Flow<List<HabitReminderEntity>>
 
   fun observeGoalReminders(goalId: String): Flow<List<GoalReminderEntity>>

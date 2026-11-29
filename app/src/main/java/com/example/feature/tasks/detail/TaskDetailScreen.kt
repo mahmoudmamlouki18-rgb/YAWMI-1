@@ -1,16 +1,5 @@
 package com.example.feature.tasks.detail
 
-import android.Manifest
-import android.app.AlarmManager
-import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.net.Uri
-import android.os.Build
-import android.provider.Settings
-import androidx.activity.compose.LocalActivityResultRegistryOwner
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -90,8 +79,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
-import androidx.core.app.NotificationManagerCompat
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
@@ -100,10 +87,8 @@ import com.example.core.time.LocalClock
 import com.example.core.time.ObserveTodayTimeAndLifecycle
 import com.example.data.local.entity.TaskEntity
 import com.example.data.local.entity.TaskPriority
-import com.example.data.local.entity.TaskReminderEntity
 import com.example.data.local.entity.TaskStatus
 import com.example.domain.category.CategoryUseCases
-import com.example.domain.repository.ReminderSyncRepository
 import com.example.domain.repository.TaskRepository
 import com.example.domain.task.TaskReminderUseCases
 import com.example.domain.task.TaskUseCases
@@ -133,8 +118,6 @@ fun TaskDetailScreen(
   onShowSnackbar: ((String) -> Unit)? = null,
   modifier: Modifier = Modifier,
   taskReminderUseCases: TaskReminderUseCases? = null,
-  reminderSyncRepository: ReminderSyncRepository? = null,
-  onOutboxMutation: (() -> Unit)? = null,
 ) {
   val viewModel: TaskDetailViewModel =
     viewModel(
@@ -147,8 +130,6 @@ fun TaskDetailScreen(
           taskUseCases = taskUseCases,
           localClock = localClock,
           taskReminderUseCases = taskReminderUseCases,
-          reminderSyncRepository = reminderSyncRepository,
-          onOutboxMutation = onOutboxMutation,
         ),
     )
 
@@ -158,30 +139,9 @@ fun TaskDetailScreen(
   val localSnackbarHostState = remember { SnackbarHostState() }
   val scope = rememberCoroutineScope()
 
-  var hasNotificationPermission by remember(context) {
-    mutableStateOf(checkNotificationPermission(context))
-  }
-  var canScheduleExactAlarms by remember(context) {
-    mutableStateOf(checkCanScheduleExactAlarms(context))
-  }
-
-  val activityResultRegistryOwner = LocalActivityResultRegistryOwner.current
-  val notificationPermissionLauncher =
-    if (activityResultRegistryOwner != null) {
-      rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
-        hasNotificationPermission = checkNotificationPermission(context)
-      }
-    } else {
-      null
-    }
-
   ObserveTodayTimeAndLifecycle(
     onStarted = viewModel::onForegroundStarted,
-    onResumed = {
-      viewModel.onForegroundResumed()
-      hasNotificationPermission = checkNotificationPermission(context)
-      canScheduleExactAlarms = checkCanScheduleExactAlarms(context)
-    },
+    onResumed = viewModel::onForegroundResumed,
     onStopped = viewModel::onForegroundStopped,
     onSystemTimeChanged = viewModel::onSystemTimeOrZoneChanged,
   )
@@ -203,8 +163,21 @@ fun TaskDetailScreen(
         is TaskDetailUiEvent.ActionSucceeded -> emitFeedback(context.getString(event.messageRes))
         is TaskDetailUiEvent.PostponeSucceeded ->
           emitFeedback(context.getString(R.string.task_detail_msg_postponed, event.formattedDate))
+        is TaskDetailUiEvent.RecurringTaskCompleted ->
+          emitFeedback(
+            context.getString(R.string.task_detail_msg_completed_recurring, event.nextScheduledDate)
+          )
+        is TaskDetailUiEvent.ReminderSnoozed ->
+          emitFeedback(
+            context.getString(
+              R.string.task_detail_reminder_msg_snoozed,
+              event.triggerDate,
+              event.triggerTime,
+            )
+          )
         is TaskDetailUiEvent.ActionFailed -> emitFeedback(event.error.toLocalizedMessage(context))
-        is TaskDetailUiEvent.ReminderFailed -> emitFeedback(event.error.toLocalizedMessage(context))
+        is TaskDetailUiEvent.ReminderActionFailed ->
+          emitFeedback(event.error.toLocalizedMessage(context))
         TaskDetailUiEvent.Deleted -> {
           emitFeedback(context.getString(R.string.task_detail_msg_deleted))
           onNavigateBack()
@@ -219,9 +192,6 @@ fun TaskDetailScreen(
   var showDeleteDialog by remember { mutableStateOf(false) }
   var showPostponeMenu by remember { mutableStateOf(false) }
   var showPostponeDatePicker by remember { mutableStateOf(false) }
-  var showReminderDialog by remember { mutableStateOf(false) }
-  var editingReminder by remember { mutableStateOf<TaskReminderEntity?>(null) }
-  var showRecurrenceDialog by remember { mutableStateOf(false) }
 
   val loadedState = uiState as? TaskDetailUiState.Loaded
 
@@ -238,50 +208,7 @@ fun TaskDetailScreen(
       },
       onDismiss = { showEditor = false },
       taskReminderUseCases = taskReminderUseCases,
-      taskRepository = taskRepository,
-      onOutboxMutation = onOutboxMutation,
-    )
-  }
-
-  if (showReminderDialog && loadedState != null) {
-    val targetReminder = editingReminder
-    TaskReminderDialog(
-      task = loadedState.task,
-      editingReminder = targetReminder,
-      onDismiss = {
-        showReminderDialog = false
-        editingReminder = null
-      },
-      onSaveRelative = { offsetMinutes ->
-        if (targetReminder == null) {
-          viewModel.createRelativeReminder(offsetMinutes)
-        } else {
-          viewModel.updateReminderOffset(targetReminder.id, offsetMinutes)
-        }
-        showReminderDialog = false
-        editingReminder = null
-      },
-      onSaveExplicit = { triggerTime ->
-        if (targetReminder == null) {
-          viewModel.createExplicitReminder(triggerTime)
-        } else {
-          viewModel.updateExplicitReminderTime(targetReminder.id, triggerTime)
-        }
-        showReminderDialog = false
-        editingReminder = null
-      },
-    )
-  }
-
-  if (showRecurrenceDialog && loadedState != null) {
-    TaskRecurrenceDialog(
-      task = loadedState.task,
-      existingRecurrence = loadedState.recurrence,
-      onDismiss = { showRecurrenceDialog = false },
-      onSave = { input ->
-        viewModel.saveRecurrence(input)
-        showRecurrenceDialog = false
-      },
+      onPartialSaveWarning = emitFeedback,
     )
   }
 
@@ -675,55 +602,45 @@ fun TaskDetailScreen(
               isOverdue = state.isOverdue,
             )
 
+            // 2b. Reminders Management Card
+            if (state.isReminderManagementEnabled) {
+              TaskDetailRemindersCard(
+                task = task,
+                reminders = state.reminders,
+                isMutating = state.isMutating,
+                onAddRelativeReminder = viewModel::addRelativeReminder,
+                onAddExplicitReminder = { triggerTime ->
+                  viewModel.addExplicitReminder(triggerTime = triggerTime)
+                },
+                onSetReminderEnabled = viewModel::setReminderEnabled,
+                onUpdateReminderOffset = viewModel::updateReminderOffset,
+                onUpdateExplicitReminderTime = { reminderId, triggerTime, triggerDate ->
+                  viewModel.updateExplicitReminderTime(
+                    reminderId = reminderId,
+                    triggerTime = triggerTime,
+                    triggerDate = triggerDate,
+                  )
+                },
+                onSnoozeReminder = viewModel::snoozeReminder,
+                onDeleteReminder = viewModel::deleteReminder,
+              )
+            }
+
+            // 2c. Recurrence Management Card
+            TaskDetailRecurrenceCard(
+              task = task,
+              recurrence = state.recurrence,
+              showReopenWarning = state.showReopenRecurrenceWarning,
+              isMutating = state.isMutating,
+              localClock = localClock,
+              onSaveRecurrence = viewModel::saveRecurrence,
+              onRemoveRecurrence = viewModel::removeRecurrence,
+            )
+
             // 3. Description & Notes Card
             TaskDetailsContentCard(task = task)
 
-            // 4. Recurrence Card
-            TaskRecurrenceCard(
-              task = task,
-              recurrence = state.recurrence,
-              isMutating = state.isMutating,
-              onEditRecurrenceClick = { showRecurrenceDialog = true },
-              onRemoveRecurrenceClick = viewModel::removeRecurrence,
-            )
-
-            // 5. Reminders & Delivery Status Card
-            TaskRemindersCard(
-              task = task,
-              reminders = state.reminders,
-              hasReminderWiring = taskReminderUseCases != null,
-              hasNotificationPermission = hasNotificationPermission,
-              canScheduleExactAlarms = canScheduleExactAlarms,
-              isMutating = state.isMutating,
-              onRequestNotificationPermission = {
-                if (
-                  notificationPermissionLauncher != null &&
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                    ContextCompat.checkSelfPermission(
-                      context,
-                      Manifest.permission.POST_NOTIFICATIONS,
-                    ) != PackageManager.PERMISSION_GRANTED
-                ) {
-                  notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                } else {
-                  openNotificationSettings(context)
-                }
-              },
-              onOpenExactAlarmSettings = { openExactAlarmSettings(context) },
-              onAddReminderClick = {
-                editingReminder = null
-                showReminderDialog = true
-              },
-              onToggleReminderEnabled = viewModel::setReminderEnabled,
-              onEditReminderClick = { reminder ->
-                editingReminder = reminder
-                showReminderDialog = true
-              },
-              onSnoozeReminderClick = viewModel::snoozeReminder,
-              onDeleteReminderClick = viewModel::deleteReminder,
-            )
-
-            // 6. Timeline / Timestamps Card
+            // 4. Timeline / Timestamps Card
             TaskTimestampsCard(task = task, zoneId = state.zoneId)
 
             // 5. Lifecycle Actions Card
@@ -1174,58 +1091,4 @@ private fun formatEpochTimestamp(
 ): String {
   val formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd · HH:mm", locale)
   return Instant.ofEpochMilli(epochMs).atZone(zoneId).format(formatter)
-}
-
-private fun checkNotificationPermission(context: Context): Boolean {
-  val permissionGranted =
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      ContextCompat.checkSelfPermission(
-        context,
-        Manifest.permission.POST_NOTIFICATIONS,
-      ) == PackageManager.PERMISSION_GRANTED
-    } else {
-      true
-    }
-  return permissionGranted && NotificationManagerCompat.from(context).areNotificationsEnabled()
-}
-
-private fun checkCanScheduleExactAlarms(context: Context): Boolean {
-  return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
-    alarmManager?.canScheduleExactAlarms() ?: true
-  } else {
-    true
-  }
-}
-
-private fun openNotificationSettings(context: Context) {
-  runCatching {
-    val intent =
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-          putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-        }
-      } else {
-        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-          data = Uri.parse("package:${context.packageName}")
-        }
-      }
-    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    context.startActivity(intent)
-  }
-}
-
-private fun openExactAlarmSettings(context: Context) {
-  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-    runCatching {
-      val intent =
-        Intent(
-          Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-          Uri.parse("package:${context.packageName}"),
-        ).apply {
-          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-      context.startActivity(intent)
-    }
-  }
 }

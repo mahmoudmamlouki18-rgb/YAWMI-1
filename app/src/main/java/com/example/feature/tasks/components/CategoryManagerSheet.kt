@@ -53,6 +53,7 @@ import com.example.data.local.entity.CategoryEntity
 import com.example.domain.category.CategoryDomainResult
 import com.example.domain.category.CategoryInput
 import com.example.domain.category.CategoryUseCases
+import com.example.ui.components.accessibleInkOn
 import com.example.ui.theme.LocalYawmiSemanticColors
 import kotlinx.coroutines.launch
 
@@ -159,7 +160,7 @@ fun CategoryManagerSheet(
                 Icon(
                   imageVector = Icons.Outlined.Check,
                   contentDescription = token,
-                  tint = MaterialTheme.colorScheme.onPrimary,
+                  tint = accessibleInkOn(swatchColor),
                   modifier = Modifier.size(16.dp),
                 )
               }

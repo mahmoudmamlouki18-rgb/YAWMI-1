@@ -165,6 +165,11 @@ class Unit3B4TodayLifecycleAndTimeTest {
   private fun registeredTimeReceiverCount(): Int {
     val registered = shadowOf(application).registeredReceivers
     return registered.count { wrapper ->
+      val receiver = wrapper.broadcastReceiver ?: return@count false
+      if (receiver is com.example.reminder.SystemReconcileReceiver) return@count false
+      if (!receiver.javaClass.name.startsWith("com.example.core.time.SystemTimeChangeObserverKt")) {
+        return@count false
+      }
       val filter = wrapper.intentFilter ?: return@count false
       filter.hasAction(Intent.ACTION_DATE_CHANGED) &&
         filter.hasAction(Intent.ACTION_TIME_CHANGED) &&

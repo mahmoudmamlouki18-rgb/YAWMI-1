@@ -79,10 +79,6 @@ private class TestAppContainer(
   override val reminderSyncRepository get() = backing.reminderSyncRepository
   override val taskUseCases get() = backing.taskUseCases
   override val categoryUseCases get() = backing.categoryUseCases
-  override val alarmManagerScheduler get() = backing.alarmManagerScheduler
-  override val notificationDeliveryEngine get() = backing.notificationDeliveryEngine
-  override val alarmOutboxDispatcher get() = backing.alarmOutboxDispatcher
-  override val reminderReconciler get() = backing.reminderReconciler
 }
 
 @RunWith(RobolectricTestRunner::class)

@@ -78,9 +78,9 @@ import com.example.domain.task.TaskCategoryFilter
 import com.example.domain.task.TaskPriorityFilter
 import com.example.domain.task.TaskQueryFilter
 import com.example.domain.task.TaskScheduleFilter
-import com.example.domain.task.TaskReminderUseCases
 import com.example.domain.task.TaskSortOption
 import com.example.domain.task.TaskStatusFilter
+import com.example.domain.task.TaskReminderUseCases
 import com.example.domain.task.TaskUseCases
 import com.example.feature.tasks.components.CategoryManagerSheet
 import com.example.feature.tasks.components.CategoryTokens
@@ -103,7 +103,6 @@ fun TasksScreen(
   modifier: Modifier = Modifier,
   onOpenTaskDetail: ((String) -> Unit)? = null,
   taskReminderUseCases: TaskReminderUseCases? = null,
-  onOutboxMutation: (() -> Unit)? = null,
 ) {
   val viewModel: TasksViewModel =
     viewModel(
@@ -113,7 +112,6 @@ fun TasksScreen(
           categoryUseCases = categoryUseCases,
           taskUseCases = taskUseCases,
           localClock = localClock,
-          onOutboxMutation = onOutboxMutation,
         )
     )
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -165,8 +163,7 @@ fun TasksScreen(
         editingTask = null
       },
       taskReminderUseCases = taskReminderUseCases,
-      taskRepository = taskRepository,
-      onOutboxMutation = onOutboxMutation,
+      onPartialSaveWarning = onShowSnackbar,
     )
   }
 

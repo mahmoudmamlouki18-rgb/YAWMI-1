@@ -7,6 +7,7 @@ import androidx.room.Query
 import androidx.room.Update
 import com.example.data.local.entity.GoalReminderEntity
 import com.example.data.local.entity.HabitReminderEntity
+import com.example.data.local.entity.ReminderScheduleState
 import com.example.data.local.entity.TaskReminderEntity
 import kotlinx.coroutines.flow.Flow
 
@@ -22,9 +23,6 @@ interface ReminderDao {
   @Query("SELECT * FROM task_reminders WHERE isEnabled = 1 ORDER BY triggerDate ASC, triggerTime ASC")
   suspend fun getAllEnabledTaskReminders(): List<TaskReminderEntity>
 
-  @Query("SELECT * FROM task_reminders ORDER BY triggerDate ASC, triggerTime ASC")
-  suspend fun getAllTaskReminders(): List<TaskReminderEntity>
-
   @Query("SELECT * FROM task_reminders WHERE id = :id")
   suspend fun getTaskReminderById(id: String): TaskReminderEntity?
 
@@ -36,40 +34,6 @@ interface ReminderDao {
 
   @Update
   suspend fun updateTaskReminder(reminder: TaskReminderEntity)
-
-  @Query(
-    """
-    UPDATE task_reminders
-    SET scheduleState = :scheduleState,
-        updatedAtEpochMs = :updatedAtEpochMs
-    WHERE id = :reminderId
-      AND scheduleRevision = :expectedRevision
-      AND isEnabled = 1
-    """
-  )
-  suspend fun updateTaskReminderScheduleStateIfRevisionMatches(
-    reminderId: String,
-    expectedRevision: Long,
-    scheduleState: com.example.data.local.entity.ReminderScheduleState,
-    updatedAtEpochMs: Long,
-  ): Int
-
-  @Query(
-    """
-    UPDATE task_reminders
-    SET isEnabled = 0,
-        scheduleState = :scheduleState,
-        updatedAtEpochMs = :updatedAtEpochMs
-    WHERE id = :reminderId
-      AND scheduleRevision = :expectedRevision
-    """
-  )
-  suspend fun markTaskReminderTerminalIfRevisionMatches(
-    reminderId: String,
-    expectedRevision: Long,
-    scheduleState: com.example.data.local.entity.ReminderScheduleState,
-    updatedAtEpochMs: Long,
-  ): Int
 
   @Query("DELETE FROM task_reminders WHERE id = :id")
   suspend fun deleteTaskReminderById(id: String): Int
@@ -140,4 +104,52 @@ interface ReminderDao {
     """
   )
   suspend fun isRequestCodeUsedInReminders(requestCode: Int): Boolean
+
+  @Query(
+    """
+    UPDATE task_reminders
+    SET scheduleState = :scheduleState,
+        updatedAtEpochMs = :updatedAtEpochMs
+    WHERE id = :id
+      AND scheduleRevision = :expectedRevision
+    """
+  )
+  suspend fun updateTaskReminderScheduleStateIfRevision(
+    id: String,
+    expectedRevision: Long,
+    scheduleState: ReminderScheduleState,
+    updatedAtEpochMs: Long,
+  ): Int
+
+  @Query(
+    """
+    UPDATE habit_reminders
+    SET scheduleState = :scheduleState,
+        updatedAtEpochMs = :updatedAtEpochMs
+    WHERE id = :id
+      AND scheduleRevision = :expectedRevision
+    """
+  )
+  suspend fun updateHabitReminderScheduleStateIfRevision(
+    id: String,
+    expectedRevision: Long,
+    scheduleState: ReminderScheduleState,
+    updatedAtEpochMs: Long,
+  ): Int
+
+  @Query(
+    """
+    UPDATE goal_reminders
+    SET scheduleState = :scheduleState,
+        updatedAtEpochMs = :updatedAtEpochMs
+    WHERE id = :id
+      AND scheduleRevision = :expectedRevision
+    """
+  )
+  suspend fun updateGoalReminderScheduleStateIfRevision(
+    id: String,
+    expectedRevision: Long,
+    scheduleState: ReminderScheduleState,
+    updatedAtEpochMs: Long,
+  ): Int
 }

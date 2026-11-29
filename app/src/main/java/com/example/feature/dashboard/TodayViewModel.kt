@@ -73,7 +73,6 @@ class TodayViewModel(
   private val taskUseCases: TaskUseCases,
   private val localClock: LocalClock,
   private val midnightDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
-  private val onOutboxMutation: (() -> Unit)? = null,
 ) : ViewModel() {
 
   private val _events = MutableSharedFlow<TodayUiEvent>(extraBufferCapacity = 8)
@@ -209,7 +208,6 @@ class TodayViewModel(
 
       when (result) {
         is TaskDomainResult.Success -> {
-          onOutboxMutation?.invoke()
           val msg =
             if (isTerminal) R.string.today_msg_task_reopened else R.string.today_msg_task_completed
           _events.tryEmit(TodayUiEvent.ActionSucceeded(msg))
@@ -227,7 +225,6 @@ class TodayViewModelFactory(
   private val categoryUseCases: CategoryUseCases,
   private val taskUseCases: TaskUseCases,
   private val localClock: LocalClock,
-  private val onOutboxMutation: (() -> Unit)? = null,
 ) : ViewModelProvider.Factory {
   @Suppress("UNCHECKED_CAST")
   override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -239,7 +236,6 @@ class TodayViewModelFactory(
       categoryUseCases = categoryUseCases,
       taskUseCases = taskUseCases,
       localClock = localClock,
-      onOutboxMutation = onOutboxMutation,
     ) as T
   }
 }

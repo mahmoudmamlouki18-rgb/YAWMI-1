@@ -13,6 +13,7 @@ data class TaskInput(
   val scheduledDate: String? = null,
   val startTime: String? = null,
   val endTime: String? = null,
+  val spansNextDay: Boolean = false,
   val priority: TaskPriority = TaskPriority.MEDIUM,
   val categoryId: String? = null,
   val notes: String? = null,
@@ -52,6 +53,14 @@ sealed interface TaskValidationError {
   data object EndTimeWithoutStartTime : TaskValidationError
 
   data object EndTimeBeforeStartTime : TaskValidationError
+
+  data object EndTimeEqualsStartTime : TaskValidationError
+
+  data object NextDayRequiresScheduledDate : TaskValidationError
+
+  data object NextDayRequiresTimeWindow : TaskValidationError
+
+  data object NextDayRequiresEndBeforeStart : TaskValidationError
 
   data class CategoryNotFound(val categoryId: String) : TaskValidationError
 

@@ -69,7 +69,6 @@ class TasksViewModel(
   private val taskUseCases: TaskUseCases,
   private val localClock: LocalClock,
   private val midnightDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
-  private val onOutboxMutation: (() -> Unit)? = null,
 ) : ViewModel() {
 
   private val filterState = MutableStateFlow(TaskQueryFilter())
@@ -231,9 +230,8 @@ class TasksViewModel(
         } else {
           taskUseCases.completeTask(task.id)
         }
-      when (result) {
-        is TaskDomainResult.Success -> onOutboxMutation?.invoke()
-        is TaskDomainResult.Failure -> _events.tryEmit(TasksUiEvent.DomainFailure(result.errors.first()))
+      if (result is TaskDomainResult.Failure) {
+        _events.tryEmit(TasksUiEvent.DomainFailure(result.errors.first()))
       }
     }
   }
@@ -250,18 +248,15 @@ class TasksViewModel(
           targetDate = targetDate,
           clearTimeWindow = clearTimeWindow,
         )
-      when (result) {
-        is TaskDomainResult.Success -> onOutboxMutation?.invoke()
-        is TaskDomainResult.Failure -> _events.tryEmit(TasksUiEvent.DomainFailure(result.errors.first()))
+      if (result is TaskDomainResult.Failure) {
+        _events.tryEmit(TasksUiEvent.DomainFailure(result.errors.first()))
       }
     }
   }
 
   fun deleteTask(taskId: String) {
     viewModelScope.launch {
-      if (taskUseCases.deleteTask(taskId)) {
-        onOutboxMutation?.invoke()
-      }
+      taskUseCases.deleteTask(taskId)
     }
   }
 }
@@ -271,7 +266,6 @@ class TasksViewModelFactory(
   private val categoryUseCases: CategoryUseCases,
   private val taskUseCases: TaskUseCases,
   private val localClock: LocalClock,
-  private val onOutboxMutation: (() -> Unit)? = null,
 ) : ViewModelProvider.Factory {
   @Suppress("UNCHECKED_CAST")
   override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -283,7 +277,6 @@ class TasksViewModelFactory(
       categoryUseCases = categoryUseCases,
       taskUseCases = taskUseCases,
       localClock = localClock,
-      onOutboxMutation = onOutboxMutation,
     ) as T
   }
 }

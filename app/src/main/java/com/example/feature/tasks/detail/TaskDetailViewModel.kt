@@ -14,7 +14,6 @@ import com.example.data.local.entity.TaskReminderDeliveryEntity
 import com.example.data.local.entity.TaskReminderEntity
 import com.example.data.local.entity.TaskStatus
 import com.example.domain.category.CategoryUseCases
-import com.example.domain.repository.ReminderSyncRepository
 import com.example.domain.repository.TaskRepository
 import com.example.domain.task.TaskDomainResult
 import com.example.domain.task.TaskQueryRules
@@ -49,9 +48,9 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-data class TaskReminderUiItem(
+data class TaskReminderWithDelivery(
   val reminder: TaskReminderEntity,
-  val latestDelivery: TaskReminderDeliveryEntity?,
+  val latestDelivery: TaskReminderDeliveryEntity? = null,
 )
 
 sealed interface TaskDetailUiState {
@@ -70,8 +69,10 @@ sealed interface TaskDetailUiState {
     val todayDate: LocalDate,
     val zoneId: ZoneId,
     val isMutating: Boolean,
+    val reminders: List<TaskReminderWithDelivery> = emptyList(),
+    val isReminderManagementEnabled: Boolean = false,
     val recurrence: TaskRecurrenceEntity? = null,
-    val reminders: List<TaskReminderUiItem> = emptyList(),
+    val showReopenRecurrenceWarning: Boolean = false,
   ) : TaskDetailUiState
 }
 
@@ -80,38 +81,43 @@ sealed interface TaskDetailUiEvent {
 
   data class PostponeSucceeded(val formattedDate: String) : TaskDetailUiEvent
 
+  data class RecurringTaskCompleted(val nextScheduledDate: String) : TaskDetailUiEvent
+
+  data class ReminderSnoozed(
+    val triggerDate: String,
+    val triggerTime: String,
+  ) : TaskDetailUiEvent
+
   data class ActionFailed(val error: TaskValidationError) : TaskDetailUiEvent
 
-  data class ReminderFailed(val error: TaskReminderError) : TaskDetailUiEvent
+  data class ReminderActionFailed(val error: TaskReminderError) : TaskDetailUiEvent
 
   data object Deleted : TaskDetailUiEvent
 }
+
+private data class TaskDetailExtras(
+  val reminders: List<TaskReminderWithDelivery>,
+  val recurrence: TaskRecurrenceEntity?,
+  val reopenedRecurringWarning: Boolean,
+)
 
 private data class TaskDetailTimeContext(
   val date: LocalDate,
   val zoneId: ZoneId,
 )
 
-private data class TaskDetailCoreSnapshot(
-  val task: TaskEntity?,
-  val categories: List<CategoryEntity>,
-  val recurrence: TaskRecurrenceEntity?,
-)
-
-@OptIn(ExperimentalCoroutinesApi::class)
 class TaskDetailViewModel(
   private val taskId: String,
-  taskRepository: TaskRepository,
+  private val taskRepository: TaskRepository,
   categoryUseCases: CategoryUseCases,
   private val taskUseCases: TaskUseCases,
   private val localClock: LocalClock,
   private val midnightDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
   private val taskReminderUseCases: TaskReminderUseCases? = null,
-  reminderSyncRepository: ReminderSyncRepository? = null,
-  private val onOutboxMutation: (() -> Unit)? = null,
 ) : ViewModel() {
 
   private val mutatingState = MutableStateFlow(false)
+  private val reopenedRecurringState = MutableStateFlow(false)
   private val timeContext = MutableStateFlow(readTimeContext())
   private var midnightJob: Job? = null
 
@@ -123,60 +129,63 @@ class TaskDetailViewModel(
   private val _events = MutableSharedFlow<TaskDetailUiEvent>(extraBufferCapacity = 8)
   val events: SharedFlow<TaskDetailUiEvent> = _events.asSharedFlow()
 
-  private val remindersWithDeliveriesFlow: Flow<List<TaskReminderUiItem>> =
-    if (reminderSyncRepository == null) {
+  @OptIn(ExperimentalCoroutinesApi::class)
+  private val remindersFlow: Flow<List<TaskReminderWithDelivery>> =
+    if (taskReminderUseCases == null) {
       flowOf(emptyList())
     } else {
-      reminderSyncRepository.observeTaskReminders(taskId).flatMapLatest { reminders ->
+      taskReminderUseCases.observeTaskReminders(taskId).flatMapLatest { reminders ->
         if (reminders.isEmpty()) {
           flowOf(emptyList())
         } else {
           combine(
             reminders.map { reminder ->
-              reminderSyncRepository.observeTaskDeliveries(reminder.id).map { deliveries ->
-                TaskReminderUiItem(
+              taskReminderUseCases.observeTaskDeliveries(reminder.id).map { deliveries ->
+                TaskReminderWithDelivery(
                   reminder = reminder,
-                  latestDelivery = deliveries.firstOrNull(),
+                  latestDelivery =
+                    deliveries.maxWithOrNull(
+                      compareBy<TaskReminderDeliveryEntity> { it.scheduledAtEpochMs }
+                        .thenBy { it.updatedAtEpochMs }
+                    ),
                 )
               }
             }
-          ) { items ->
-            items.toList()
-          }
+          ) { items -> items.toList() }
         }
       }
     }
 
-  private val coreFlow =
+  private val extrasFlow: Flow<TaskDetailExtras> =
     combine(
-      taskRepository.observeTaskById(taskId),
-      categoryUseCases.observeActiveCategories(),
+      remindersFlow,
       taskRepository.observeTaskRecurrence(taskId),
-    ) { task, categories, recurrence ->
-      TaskDetailCoreSnapshot(
-        task = task,
-        categories = categories,
+      reopenedRecurringState,
+    ) { reminders, recurrence, reopenedWarning ->
+      TaskDetailExtras(
+        reminders = reminders,
         recurrence = recurrence,
+        reopenedRecurringWarning = reopenedWarning && recurrence != null,
       )
     }
 
   val uiState: StateFlow<TaskDetailUiState> =
     combine(
-        coreFlow,
-        remindersWithDeliveriesFlow,
+        taskRepository.observeTaskById(taskId),
+        categoryUseCases.observeActiveCategories(),
         mutatingState,
         timeContext,
-      ) { core, reminders, isMutating, currentTime ->
-        val task = core.task
+        extrasFlow,
+      ) { task, categories, isMutating, currentTime, extras ->
         if (task == null) {
           TaskDetailUiState.NotFound
         } else {
           val today = currentTime.date
-          val category = task.categoryId?.let { id -> core.categories.firstOrNull { it.id == id } }
+          val category = task.categoryId?.let { id -> categories.firstOrNull { it.id == id } }
           TaskDetailUiState.Loaded(
             task = task,
             category = category,
-            categories = core.categories,
+            categories = categories,
             isOverdue = TaskQueryRules.isTaskOverdue(task, today),
             allowedTransitions = TaskRules.allowedNextStatuses(task.status),
             canReopen = TaskRules.canReopen(task.status),
@@ -185,8 +194,12 @@ class TaskDetailViewModel(
             todayDate = today,
             zoneId = currentTime.zoneId,
             isMutating = isMutating,
-            recurrence = core.recurrence,
-            reminders = reminders,
+            reminders = extras.reminders,
+            isReminderManagementEnabled = taskReminderUseCases != null,
+            recurrence = extras.recurrence,
+            showReopenRecurrenceWarning =
+              extras.recurrence != null &&
+                (task.status == TaskStatus.COMPLETED || extras.reopenedRecurringWarning),
           )
         }
       }
@@ -274,8 +287,27 @@ class TaskDetailViewModel(
   }
 
   fun completeTask() {
-    executeTransition(successMessageRes = R.string.task_detail_msg_completed) {
-      taskUseCases.completeTask(taskId)
+    if (mutatingState.value) return
+    viewModelScope.launch {
+      mutatingState.value = true
+      try {
+        when (val result = taskUseCases.completeTaskWithNextOccurrence(taskId)) {
+          is TaskDomainResult.Success -> {
+            reopenedRecurringState.value = false
+            val nextDate = result.value.generatedNextTask?.scheduledDate
+            if (nextDate != null) {
+              _events.tryEmit(TaskDetailUiEvent.RecurringTaskCompleted(nextDate))
+            } else {
+              _events.tryEmit(TaskDetailUiEvent.ActionSucceeded(R.string.task_detail_msg_completed))
+            }
+          }
+          is TaskDomainResult.Failure -> {
+            _events.tryEmit(TaskDetailUiEvent.ActionFailed(result.errors.first()))
+          }
+        }
+      } finally {
+        mutatingState.value = false
+      }
     }
   }
 
@@ -286,8 +318,25 @@ class TaskDetailViewModel(
   }
 
   fun reopenTask() {
-    executeTransition(successMessageRes = R.string.task_detail_msg_reopened) {
-      taskUseCases.reopenTask(taskId)
+    if (mutatingState.value) return
+    viewModelScope.launch {
+      mutatingState.value = true
+      try {
+        val previousTask = taskRepository.getById(taskId)
+        val hadRecurrence = taskRepository.getTaskRecurrence(taskId) != null
+        when (val result = taskUseCases.reopenTask(taskId)) {
+          is TaskDomainResult.Success -> {
+            reopenedRecurringState.value =
+              previousTask?.status == TaskStatus.COMPLETED && hadRecurrence
+            _events.tryEmit(TaskDetailUiEvent.ActionSucceeded(R.string.task_detail_msg_reopened))
+          }
+          is TaskDomainResult.Failure -> {
+            _events.tryEmit(TaskDetailUiEvent.ActionFailed(result.errors.first()))
+          }
+        }
+      } finally {
+        mutatingState.value = false
+      }
     }
   }
 
@@ -305,12 +354,60 @@ class TaskDetailViewModel(
             )
         ) {
           is TaskDomainResult.Success -> {
-            onOutboxMutation?.invoke()
             _events.tryEmit(
               TaskDetailUiEvent.PostponeSucceeded(
                 targetDate.format(DateTimeFormatter.ISO_LOCAL_DATE)
               )
             )
+          }
+          is TaskDomainResult.Failure -> {
+            _events.tryEmit(TaskDetailUiEvent.ActionFailed(result.errors.first()))
+          }
+        }
+      } finally {
+        mutatingState.value = false
+      }
+    }
+  }
+
+  fun saveRecurrence(input: TaskRecurrenceInput) {
+    if (mutatingState.value) return
+    viewModelScope.launch {
+      mutatingState.value = true
+      try {
+        val hadExisting = taskRepository.getTaskRecurrence(taskId) != null
+        when (val result = taskUseCases.saveTaskRecurrence(taskId, input)) {
+          is TaskDomainResult.Success -> {
+            _events.tryEmit(
+              TaskDetailUiEvent.ActionSucceeded(
+                if (hadExisting) R.string.task_detail_recurrence_msg_updated
+                else R.string.task_detail_recurrence_msg_added
+              )
+            )
+          }
+          is TaskDomainResult.Failure -> {
+            _events.tryEmit(TaskDetailUiEvent.ActionFailed(result.errors.first()))
+          }
+        }
+      } finally {
+        mutatingState.value = false
+      }
+    }
+  }
+
+  fun removeRecurrence() {
+    if (mutatingState.value) return
+    viewModelScope.launch {
+      mutatingState.value = true
+      try {
+        when (val result = taskUseCases.removeTaskRecurrence(taskId)) {
+          is TaskDomainResult.Success -> {
+            reopenedRecurringState.value = false
+            if (result.value) {
+              _events.tryEmit(
+                TaskDetailUiEvent.ActionSucceeded(R.string.task_detail_recurrence_msg_deleted)
+              )
+            }
           }
           is TaskDomainResult.Failure -> {
             _events.tryEmit(TaskDetailUiEvent.ActionFailed(result.errors.first()))
@@ -329,7 +426,6 @@ class TaskDetailViewModel(
       try {
         val deleted = taskUseCases.deleteTask(taskId)
         if (deleted) {
-          onOutboxMutation?.invoke()
           _events.tryEmit(TaskDetailUiEvent.Deleted)
         } else {
           _events.tryEmit(
@@ -342,16 +438,14 @@ class TaskDetailViewModel(
     }
   }
 
-  fun createRelativeReminder(offsetMinutes: Int) {
-    val useCases = taskReminderUseCases ?: return
-    executeReminderAction(successMessageRes = R.string.task_detail_msg_reminder_created) {
+  fun addRelativeReminder(offsetMinutes: Int) {
+    executeReminderAction(successMessageRes = R.string.task_detail_reminder_msg_added) { useCases ->
       useCases.createRelativeReminder(taskId = taskId, offsetMinutes = offsetMinutes)
     }
   }
 
-  fun createExplicitReminder(triggerTime: String, triggerDate: String? = null) {
-    val useCases = taskReminderUseCases ?: return
-    executeReminderAction(successMessageRes = R.string.task_detail_msg_reminder_created) {
+  fun addExplicitReminder(triggerTime: String, triggerDate: String? = null) {
+    executeReminderAction(successMessageRes = R.string.task_detail_reminder_msg_added) { useCases ->
       useCases.createExplicitReminder(
         taskId = taskId,
         triggerTime = triggerTime,
@@ -361,19 +455,17 @@ class TaskDetailViewModel(
   }
 
   fun setReminderEnabled(reminderId: String, enabled: Boolean) {
-    val useCases = taskReminderUseCases ?: return
-    executeReminderAction(successMessageRes = R.string.task_detail_msg_reminder_updated) {
-      useCases.setReminderEnabled(
-        taskId = taskId,
-        reminderId = reminderId,
-        enabled = enabled,
-      )
+    executeReminderAction(
+      successMessageRes =
+        if (enabled) R.string.task_detail_reminder_msg_enabled
+        else R.string.task_detail_reminder_msg_paused
+    ) { useCases ->
+      useCases.setReminderEnabled(taskId = taskId, reminderId = reminderId, enabled = enabled)
     }
   }
 
   fun updateReminderOffset(reminderId: String, offsetMinutes: Int) {
-    val useCases = taskReminderUseCases ?: return
-    executeReminderAction(successMessageRes = R.string.task_detail_msg_reminder_updated) {
+    executeReminderAction(successMessageRes = R.string.task_detail_reminder_msg_updated) { useCases ->
       useCases.updateReminderOffset(
         taskId = taskId,
         reminderId = reminderId,
@@ -387,8 +479,7 @@ class TaskDetailViewModel(
     triggerTime: String,
     triggerDate: String? = null,
   ) {
-    val useCases = taskReminderUseCases ?: return
-    executeReminderAction(successMessageRes = R.string.task_detail_msg_reminder_updated) {
+    executeReminderAction(successMessageRes = R.string.task_detail_reminder_msg_updated) { useCases ->
       useCases.updateExplicitReminderTime(
         taskId = taskId,
         reminderId = reminderId,
@@ -400,12 +491,33 @@ class TaskDetailViewModel(
 
   fun snoozeReminder(reminderId: String, snoozeMinutes: Int) {
     val useCases = taskReminderUseCases ?: return
-    executeReminderAction(successMessageRes = R.string.task_detail_msg_reminder_snoozed) {
-      useCases.snoozeReminder(
-        taskId = taskId,
-        reminderId = reminderId,
-        snoozeMinutes = snoozeMinutes,
-      )
+    if (mutatingState.value) return
+    viewModelScope.launch {
+      mutatingState.value = true
+      try {
+        when (
+          val result =
+            useCases.snoozeReminder(
+              taskId = taskId,
+              reminderId = reminderId,
+              snoozeMinutes = snoozeMinutes,
+            )
+        ) {
+          is TaskReminderResult.Success -> {
+            _events.tryEmit(
+              TaskDetailUiEvent.ReminderSnoozed(
+                triggerDate = result.value.triggerDate,
+                triggerTime = result.value.triggerTime,
+              )
+            )
+          }
+          is TaskReminderResult.Failure -> {
+            _events.tryEmit(TaskDetailUiEvent.ReminderActionFailed(result.error))
+          }
+        }
+      } finally {
+        mutatingState.value = false
+      }
     }
   }
 
@@ -415,31 +527,14 @@ class TaskDetailViewModel(
     viewModelScope.launch {
       mutatingState.value = true
       try {
-        if (useCases.deleteReminder(reminderId)) {
-          onOutboxMutation?.invoke()
-          _events.tryEmit(TaskDetailUiEvent.ActionSucceeded(R.string.task_detail_msg_reminder_deleted))
-        } else {
-          _events.tryEmit(TaskDetailUiEvent.ReminderFailed(TaskReminderError.ReminderNotFound(reminderId)))
-        }
-      } finally {
-        mutatingState.value = false
-      }
-    }
-  }
-
-  fun saveRecurrence(input: TaskRecurrenceInput) {
-    if (mutatingState.value) return
-    viewModelScope.launch {
-      mutatingState.value = true
-      try {
-        when (val result = taskUseCases.saveTaskRecurrence(taskId, input)) {
-          is TaskDomainResult.Success -> {
+        when (val result = useCases.deleteReminder(reminderId)) {
+          is TaskReminderResult.Success -> {
             _events.tryEmit(
-              TaskDetailUiEvent.ActionSucceeded(R.string.task_detail_msg_recurrence_saved)
+              TaskDetailUiEvent.ActionSucceeded(R.string.task_detail_reminder_msg_deleted)
             )
           }
-          is TaskDomainResult.Failure -> {
-            _events.tryEmit(TaskDetailUiEvent.ActionFailed(result.errors.first()))
+          is TaskReminderResult.Failure -> {
+            _events.tryEmit(TaskDetailUiEvent.ReminderActionFailed(result.error))
           }
         }
       } finally {
@@ -448,15 +543,20 @@ class TaskDetailViewModel(
     }
   }
 
-  fun removeRecurrence() {
+  private fun executeReminderAction(
+    @StringRes successMessageRes: Int,
+    action: suspend (TaskReminderUseCases) -> TaskReminderResult<TaskReminderEntity>,
+  ) {
+    val useCases = taskReminderUseCases ?: return
     if (mutatingState.value) return
     viewModelScope.launch {
       mutatingState.value = true
       try {
-        if (taskUseCases.removeTaskRecurrence(taskId)) {
-          _events.tryEmit(
-            TaskDetailUiEvent.ActionSucceeded(R.string.task_detail_msg_recurrence_removed)
-          )
+        when (val result = action(useCases)) {
+          is TaskReminderResult.Success ->
+            _events.tryEmit(TaskDetailUiEvent.ActionSucceeded(successMessageRes))
+          is TaskReminderResult.Failure ->
+            _events.tryEmit(TaskDetailUiEvent.ReminderActionFailed(result.error))
         }
       } finally {
         mutatingState.value = false
@@ -473,35 +573,10 @@ class TaskDetailViewModel(
       mutatingState.value = true
       try {
         when (val result = action()) {
-          is TaskDomainResult.Success -> {
-            onOutboxMutation?.invoke()
+          is TaskDomainResult.Success ->
             _events.tryEmit(TaskDetailUiEvent.ActionSucceeded(successMessageRes))
-          }
           is TaskDomainResult.Failure ->
             _events.tryEmit(TaskDetailUiEvent.ActionFailed(result.errors.first()))
-        }
-      } finally {
-        mutatingState.value = false
-      }
-    }
-  }
-
-  private fun executeReminderAction(
-    @StringRes successMessageRes: Int,
-    action: suspend () -> TaskReminderResult<TaskReminderEntity>,
-  ) {
-    if (mutatingState.value) return
-    viewModelScope.launch {
-      mutatingState.value = true
-      try {
-        when (val result = action()) {
-          is TaskReminderResult.Success -> {
-            onOutboxMutation?.invoke()
-            _events.tryEmit(TaskDetailUiEvent.ActionSucceeded(successMessageRes))
-          }
-          is TaskReminderResult.Failure -> {
-            _events.tryEmit(TaskDetailUiEvent.ReminderFailed(result.error))
-          }
         }
       } finally {
         mutatingState.value = false
@@ -517,8 +592,6 @@ class TaskDetailViewModelFactory(
   private val taskUseCases: TaskUseCases,
   private val localClock: LocalClock,
   private val taskReminderUseCases: TaskReminderUseCases? = null,
-  private val reminderSyncRepository: ReminderSyncRepository? = null,
-  private val onOutboxMutation: (() -> Unit)? = null,
 ) : ViewModelProvider.Factory {
   @Suppress("UNCHECKED_CAST")
   override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -532,8 +605,6 @@ class TaskDetailViewModelFactory(
       taskUseCases = taskUseCases,
       localClock = localClock,
       taskReminderUseCases = taskReminderUseCases,
-      reminderSyncRepository = reminderSyncRepository,
-      onOutboxMutation = onOutboxMutation,
     ) as T
   }
 }
